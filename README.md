@@ -4,7 +4,7 @@
 
 Mosaic is a prototype that brings a person’s media preferences into one shared taste profile. It uses story metadata and content-based similarity to recommend titles within and across media types.
 
-[Try Mosaic](https://anonymousxbelle.github.io/mosaic/) · [Roadmap](docs/ROADMAP.md) · [User-study questions](docs/PARTICIPANT-QUESTIONNAIRE.md)
+[Try Mosaic](https://anonymousxbelle.github.io/mosaic/) · [Set up Mosaic](docs/LOCAL-DEVELOPMENT.md) · [Roadmap](docs/ROADMAP.md) · [User-study questions](docs/PARTICIPANT-QUESTIONNAIRE.md)
 
 ## Why this project exists
 
@@ -68,3 +68,4 @@ Supabase integration code exists, but active account synchronization and shared 
 ## Data attribution
 
 Movie and TV data: [TMDB](https://www.themoviedb.org/). This product uses the TMDB API but is not endorsed or certified by TMDB. Book data: [Hardcover](https://hardcover.app/) and [Open Library](https://openlibrary.org/). Fallback sources include [Apple](https://www.apple.com/itunes/), [TVmaze](https://www.tvmaze.com/api) and [Wikidata](https://www.wikidata.org/wiki/Wikidata:Licensing).
+

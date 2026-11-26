@@ -1,37 +1,186 @@
-# Catalog backend
+# Backend setup
 
-TMDB and Hardcover are configured in the Cloudflare Worker. IGDB remains inactive. The public frontend uses CATALOG_API_URL for this backend. Hardcover search and ID verification have passed live requests; book discovery remains on Open Library subject queries because Hardcover metadata-field requests failed in live checks.
+[Frontend setup](../docs/LOCAL-DEVELOPMENT.md) · [AI tagging](../docs/AI-TAGGING.md)
 
-Hardcover uses the encrypted runtime secret `HARDCOVER_TOKEN`. Its adapter sends fixed read-only GraphQL queries to `https://api.hardcover.app/v1/graphql`; it never accepts arbitrary GraphQL or accesses account/library data. Do not put tokens in repository variables, frontend environment variables, source files, or chat. Both raw tokens and tokens prefixed with `Bearer ` are accepted. See [Hardcover setup](https://docs.hardcover.app/api/getting-started/).
+The Cloudflare Worker handles protected catalog requests and optional AI/reviewer services. TMDB supplies movies/TV; Hardcover supplies book search/details. Open Library also supplies public book discovery through the frontend. Google Books is not connected, and IGDB/Twitch is not needed for the current Book/Movie/TV interface.
 
-## Setup
+Run commands from the repository root after `npm ci`, using the installed Wrangler version. **Do not deploy the checked-in production configuration unchanged into another account:** its database ID and allowed origin belong to the original installation.
 
-1. Configure a Cloudflare Worker using `backend/wrangler.jsonc`. Frontend hosting remains GitHub Pages.
-2. Set runtime secrets `TMDB_TOKEN` and `HARDCOVER_TOKEN` using `npx wrangler secret put NAME --config backend/wrangler.jsonc`. Enter values at the prompt. Use ignored `backend/.dev.vars` only for local testing.
-3. Deploy with `npx wrangler deploy --config backend/wrangler.jsonc`. Check `/status`, then live-test Book/Movie/TV search, verification and discovery. Configuration booleans alone are not end-to-end proof.
-4. Set the GitHub Actions variable `CATALOG_API_URL` to the public Worker origin and rebuild the frontend. Never expose provider secrets in frontend variables. Retain provider attribution.
+## Obtain provider tokens
 
-IGDB/Twitch credentials are optional legacy support, not required for the current participant interface. Google Books is not configured.
+- **TMDB:** create/sign into a [TMDB account](https://www.themoviedb.org/), open Settings → API and complete the developer application. Copy the **API Read Access Token**, not the shorter v3 API key, into `TMDB_TOKEN`. Mosaic supplies the Bearer header. [Authentication reference](https://developer.themoviedb.org/docs/authentication-application).
+- **Hardcover:** create/sign into [Hardcover](https://hardcover.app/), open Settings → API and obtain a token for `HARDCOVER_TOKEN`. Raw tokens and tokens with a `Bearer ` prefix are accepted. [API entry point](https://api.hardcover.app/) · [Getting started](https://docs.hardcover.app/api/getting-started/).
 
-## Endpoints and behavior
+Hardcover requests use fixed read-only catalog queries, not users' personal libraries. Retain provider attribution in forks. Access, quotas and Cloudflare charges depend on your accounts; check current usage/billing before enabling hosted services, especially AI.
 
-- GET /search?type=Movie|TV|Game|Book&q=... returns normalized records with metadata-derived tags.
-- GET /verify?type=...&id=... re-fetches a record, bypassing response cache.
-- GET /discover?type=...&tags=fantasy,adventure resolves supported provider genres/themes and fetches bounded candidates. Mosaic then applies its own shared-tag ranking. Unmapped custom tags may yield no matches; no fabricated tags are assigned.
-- GET /status exposes configuration booleans only.
+## Run the Worker locally
 
-Only fixed upstream hosts and endpoints are used. Request IDs and query length are validated. Twitch tokens remain on the server. Search/discovery cache holds at most 100 responses for five minutes per isolate. A Cloudflare limiter allows 20 uncached requests per provider per minute per location; this is an approximate abuse limit, not global quota accounting. Catalog rate limits and errors remain possible. Origins are restricted to the GitHub Pages origin; CORS is not authentication.
+The [local configuration template](wrangler.local.example.jsonc) omits AI and D1 so catalog testing does not use the project's production database or hosted inference.
 
-`node scripts/build-api.mjs` bundles the Worker without credentials. `npm test` covers normalization, source URLs, wrong-category rejection, missing credentials, route validation, secret handling and rate limiting. The Worker does not host personal libraries or user accounts. Its private feedback database is separate.
+Create your private config copy:
 
-## AI and private feedback
+```sh
+node -e "require('node:fs').copyFileSync('backend/wrangler.local.example.jsonc','backend/wrangler.local.jsonc')"
+```
 
-The `AI` binding supports bounded embeddings and reviewer tag analysis. `TAGGING_REVIEW_KEY` protects analysis and private inbox access; keep it as a runtime secret. See [AI tagging](../docs/AI-TAGGING.md). Rate-limit bindings are declared in Wrangler configuration.
+Create `backend/.dev.vars` in your editor:
 
-The D1 database `mosaic-feedback` is bound as `FEEDBACK_DB`; initialize it using `backend/migrations/0001_feedback.sql`. The configured database ID is not a credential. Public cards no longer expose submission controls, but the backend and reviewer inbox remain. Validated submissions use parameterized SQL and deduplicate retries. Inbox access and decisions require the reviewer key; locking clears the interface and invalidates delayed responses.
+```dotenv
+TMDB_TOKEN=replace_with_your_tmdb_read_access_token
+HARDCOVER_TOKEN=replace_with_your_hardcover_token
+```
 
-Historical activation verified a test delivery (HTTP 200), `/status` configuration and unauthenticated rejection (HTTP 401) at commit `01133d429d3d5415448bcb63f7a62cdc146d0f68`. Authenticated browser review/reload still requires recorded verification. Exclude system-test rows from study analysis. Reviewer statuses do not train AI, publish tags or change ranking.
+Replace the placeholders. Both files are ignored by Git. The config allows frontend origin `http://localhost:3000`; change it if your frontend runs elsewhere.
 
-## Optional accounts (inactive)
+```sh
+npx wrangler dev --config backend/wrangler.local.jsonc --port 8787
+```
 
-Supabase code is prepared, not an operational feature of this release. To activate it, apply `backend/account-schema.sql`, configure email-code delivery, and supply public `SUPABASE_URL` and `SUPABASE_PUBLISHABLE_KEY` build variables. Never use a service-role secret in the frontend. Verify row-level isolation between two accounts, guest snapshot merge, sign-out and cross-device restoration before claiming synchronization. Current library persistence remains local to the browser.
+Keep this terminal open. Set root `.env.local` to `NEXT_PUBLIC_CATALOG_API=http://127.0.0.1:8787` and start the frontend in another terminal. Backend address and allowed **frontend** origin are different settings. Local catalog requests still contact real providers.
+
+Open `http://127.0.0.1:8787/status`. Token presence should make `tmdb`/`hardcover` true; `semantic`, `feedback` and `igdb` are false in this minimal configuration. Then test real searches below. If Wrangler requests authentication, sign into your own Cloudflare account.
+
+## Deploy your own Worker
+
+1. Create/sign into [Cloudflare](https://dash.cloudflare.com/) and initialize Workers/your workers.dev subdomain if prompted.
+2. Authenticate:
+
+   ```sh
+   npx wrangler login
+   npx wrangler whoami
+   ```
+
+   Confirm the intended account. If you have several accounts, set the correct `account_id` in your fork's configuration.
+
+3. Edit `backend/wrangler.jsonc` **in your fork**:
+   - Choose your Worker `name`; retain `main: "worker.ts"` and the current compatibility date.
+   - Set `vars.ALLOWED_ORIGIN` to `https://YOUR-USER.github.io` or your actual frontend origin, without a path/trailing slash.
+   - For catalog-only deployment, remove `ai` and `d1_databases`. Do not reuse the project's database ID. The optional sections below explain adding your own services.
+   - Retain `CATALOG_LIMITER`. Unused AI/feedback limiters do not enable those features. Choose distinct namespace IDs if the supplied IDs overlap with unrelated limiters in your account.
+
+4. Store runtime secrets interactively:
+
+   ```sh
+   npx wrangler secret put TMDB_TOKEN --config backend/wrangler.jsonc
+   npx wrangler secret put HARDCOVER_TOKEN --config backend/wrangler.jsonc
+   ```
+
+   Enter each value at its prompt. If Wrangler offers to create the Worker, confirm only after checking its account/name. Local `.dev.vars` values are not production secrets.
+
+5. Deploy and copy the HTTPS origin printed by Wrangler:
+
+   ```sh
+   npx wrangler deploy --config backend/wrangler.jsonc
+   ```
+
+6. Run `/status` and real searches, then set the frontend's GitHub Actions variable `CATALOG_API_URL` to that origin and follow [Pages deployment](../docs/LOCAL-DEVELOPMENT.md#6-publish-on-github-pages).
+
+The Worker supports **one allowed browser origin**. Run a local Worker or separate development Worker for localhost rather than replacing production's origin. CORS is not authentication; requests without an Origin header remain possible, so private-route authorization and limits still matter.
+
+## Smoke checks
+
+Use your local or deployed origin. On Windows use `curl.exe`; on macOS/Linux use `curl`:
+
+```sh
+curl.exe "http://127.0.0.1:8787/status"
+curl.exe "http://127.0.0.1:8787/search?type=Movie&q=Spirited%20Away"
+curl.exe "http://127.0.0.1:8787/search?type=TV&q=Avatar"
+curl.exe "http://127.0.0.1:8787/search?type=Book&q=The%20Hobbit"
+curl.exe "http://127.0.0.1:8787/discover?type=Movie&tags=fantasy&page=1"
+```
+
+- Status flags confirm configuration, not token validity or upstream health.
+- Successful catalog calls return `items` and `hasMore`. Inspect title, type, ID and source/provenance. Live records change.
+- Test `/verify?type=Movie&id=NUMERIC_PROVIDER_ID` using the numeric provider ID from a search result, not its normalized provider prefix. Repeat with TV/Hardcover records. Verification returns the same `items` envelope.
+- Add `-H "Origin: http://localhost:3000"` to a local request to check the allowed browser origin. A deliberately different origin should receive 403.
+- An empty search query should return 400. A real query with no results should return an empty list, not fixtures. Automated tests simulate rate limits; do not deliberately flood a deployed service.
+- Finally search, select, rate, save and reload in the frontend. Direct HTTP checks alone do not test browser persistence or CORS.
+
+Book recommendation discovery normally uses Open Library; Worker `/discover` behavior varies by provider. Empty results or a bounded page budget do not establish whole-catalog exhaustion.
+
+Inspect deployed errors with:
+
+```sh
+npx wrangler tail --config backend/wrangler.jsonc
+```
+
+Do not share secret headers or participant data in logs. See the [troubleshooting table](../docs/LOCAL-DEVELOPMENT.md#troubleshooting).
+
+## Optional AI
+
+1. In your production config, add top-level `"ai": { "binding": "AI" }` and retain the `AI_LIMITER` configuration.
+2. For reviewer analysis, generate a long random key and enter it through:
+
+   ```sh
+   npx wrangler secret put TAGGING_REVIEW_KEY --config backend/wrangler.jsonc
+   ```
+
+3. Redeploy. `/status` should report `semantic: true`; verify a real Based On description comparison, not just the binding flag. Normal For You does not make a fresh synopsis AI call.
+4. Open frontend `/review/`, edit a saved title's tags, enter the key privately and analyze its source description. Verify suggestions retain evidence and remain inactive until accepted. Reject a suggestion and confirm it does not add features. See [the review workflow](../docs/AI-TAGGING.md).
+
+Workers AI is hosted inference, not a local model. The minimal local config disables it. For real development AI checks, use a separately deployed development Worker allowing your local frontend origin. Monitor usage and limits. Accepting reviews does not train the model.
+
+Reference: [Workers AI bindings](https://developers.cloudflare.com/workers-ai/configuration/bindings/).
+
+## Optional private feedback inbox
+
+The D1 inbox is separate from personal library storage. Public cards no longer submit feedback; the user study uses a questionnaire. Skip D1 if you do not need reviewer infrastructure.
+
+1. Create a database in your own account:
+
+   ```sh
+   npx wrangler d1 create mosaic-feedback --config backend/wrangler.jsonc
+   ```
+
+2. Add its returned ID to the config:
+
+   ```json
+   "d1_databases": [{
+     "binding": "FEEDBACK_DB",
+     "database_name": "mosaic-feedback",
+     "database_id": "YOUR_RETURNED_DATABASE_ID",
+     "migrations_dir": "migrations"
+   }]
+   ```
+
+   Use a different database name consistently if needed. Keep the binding name `FEEDBACK_DB`, retain `FEEDBACK_LIMITER`, and set `TAGGING_REVIEW_KEY`. The inbox does not require an AI binding.
+
+3. Apply migrations and deploy:
+
+   ```sh
+   npx wrangler d1 migrations apply mosaic-feedback --remote --config backend/wrangler.jsonc
+   npx wrangler deploy --config backend/wrangler.jsonc
+   ```
+
+   The migrations create the feedback and review tables. For isolated local testing, add the D1 binding to your local config and use `--local --config backend/wrangler.local.jsonc` instead. Local and remote databases are separate.
+
+4. Check `feedback: true` in `/status`. Unauthenticated `/feedback/inbox` should return 401. Authenticate through `/review/`; a new inbox should be empty.
+5. For full delivery verification, run this once against **your own** Worker, replacing the final URL:
+
+   ```sh
+   node -e "fetch(process.argv[1]+'/feedback',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({submissionId:crypto.randomUUID(),itemId:'setup-test',title:'SYSTEM TEST - setup verification',type:'Book',kind:'incorrect-details',reason:'Synthetic setup check; exclude from evaluation.'})}).then(async r=>console.log(r.status,await r.text()))" https://YOUR-WORKER.workers.dev
+   ```
+
+   Expect HTTP 200 with `received: true` and a submission ID. Locate that row in `/review/`, mark it reviewed with evaluation approval **off**, save, lock/unlock and reload to verify persistence. Exclude it from analysis. A configuration flag alone does not establish delivery success. This command creates a real, clearly labeled test row; it does not submit participant data.
+
+Reference: [D1 creation and migration commands](https://developers.cloudflare.com/d1/wrangler-commands/).
+
+## Optional accounts: experimental, not enabled by default
+
+Supabase is not needed for the supported local-library prototype. If developing the existing integration:
+
+- Create your own project and run `backend/account-schema.sql` once. It creates per-user rows and row-level security policies.
+- Configure email OTP delivery; the applicable Supabase email template must contain `{{ .Token }}` so the user receives the code expected by the UI rather than only a link. Verify delivery to other users before inviting them.
+- Locally set `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_KEY` in root `.env.local`. The Pages workflow uses repository variables `SUPABASE_URL` and `SUPABASE_PUBLISHABLE_KEY`, mapping them to those frontend names.
+- Use a publishable key, never a secret/service-role key, and rebuild/restart the frontend.
+- Verify login, sign-out, explicit snapshot save/load, guest merge and two-account row isolation in separate browsers before claiming supported synchronization.
+
+## Developer checks and updates
+
+```sh
+npm run typecheck
+npm test
+node scripts/build-api.mjs
+```
+
+These commands do not create Cloudflare resources. Apply new D1 migrations before deploying code that needs them; deploy Worker changes separately from Pages and recheck live calls after rotating credentials. [Wrangler command reference](https://developers.cloudflare.com/workers/wrangler/commands/).

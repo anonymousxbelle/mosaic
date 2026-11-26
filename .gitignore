@@ -40,3 +40,8 @@ next-env.d.ts
 
 # Backend credentials
 .dev.vars*
+
+# Private local Worker configuration and development state
+/backend/wrangler.local.jsonc
+/backend/.wrangler/
+
